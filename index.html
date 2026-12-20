@@ -25,15 +25,6 @@
     }
     h1 { margin: 0 0 8px; font-size: clamp(1.5rem, 5vw, 2rem); }
     .intro { margin: 0 0 22px; color: #52667a; line-height: 1.6; }
-    .warning {
-      margin: 0 0 22px;
-      padding: 12px 14px;
-      border-left: 4px solid #d97706;
-      border-radius: 6px;
-      background: #fff7e6;
-      line-height: 1.55;
-      font-size: .94rem;
-    }
     label { display: block; margin: 16px 0 7px; font-weight: 650; }
     input, textarea, button { font: inherit; }
     input, textarea {
@@ -73,7 +64,6 @@
   <main>
     <h1>XOR暗号デモ</h1>
     <p class="intro">共有鍵を使って暗号化・復号を試せる、研究発表用のデモページ。</p>
-    <p class="warning"><strong>注意：</strong>学習・発表用の簡易デモだよ。暗号の keystream とタグは独自の簡易方式で、HMACなどの標準的な認証方式ではない。大事な情報や本当の会話の秘密を守る用途には使わないでね。</p>
 
     <div class="mode-row" aria-label="処理モード">
       <button id="encryptMode" type="button" aria-pressed="true">暗号化</button>

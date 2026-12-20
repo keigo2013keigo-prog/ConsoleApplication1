@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102a43">
+  <title>XOR暗号デモ</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #172b4d;
+      background: #f3f6fa;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 14px; }
+    main {
+      width: min(100%, 680px);
+      margin: 0 auto;
+      padding: 24px;
+      background: #fff;
+      border: 1px solid #d9e2ec;
+      border-radius: 16px;
+      box-shadow: 0 8px 28px #102a4312;
+    }
+    h1 { margin: 0 0 8px; font-size: clamp(1.5rem, 5vw, 2rem); }
+    .intro { margin: 0 0 22px; color: #52667a; line-height: 1.6; }
+    .warning {
+      margin: 0 0 22px;
+      padding: 12px 14px;
+      border-left: 4px solid #d97706;
+      border-radius: 6px;
+      background: #fff7e6;
+      line-height: 1.55;
+      font-size: .94rem;
+    }
+    label { display: block; margin: 16px 0 7px; font-weight: 650; }
+    input, textarea, button { font: inherit; }
+    input, textarea {
+      width: 100%;
+      padding: 11px 12px;
+      border: 1px solid #bcccdc;
+      border-radius: 8px;
+      background: #fff;
+      color: #172b4d;
+    }
+    textarea { min-height: 120px; resize: vertical; }
+    input:focus, textarea:focus, button:focus-visible { outline: 3px solid #9cc8ff; outline-offset: 2px; }
+    .mode-row, .action-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+    button {
+      min-height: 44px;
+      padding: 9px 16px;
+      border: 1px solid #bcccdc;
+      border-radius: 8px;
+      background: #fff;
+      color: #172b4d;
+      cursor: pointer;
+      font-weight: 650;
+    }
+    button[aria-pressed="true"], .primary { border-color: #145da0; background: #145da0; color: #fff; }
+    button:hover { filter: brightness(.96); }
+    .status { min-height: 1.5em; margin: 12px 0 0; color: #334e68; }
+    .status.error { color: #b42318; }
+    .footnote { margin: 20px 0 0; color: #627d98; font-size: .9rem; line-height: 1.55; }
+    @media (max-width: 480px) {
+      body { padding: 12px 8px; }
+      main { padding: 18px 14px; }
+      .mode-row button, .action-row button { flex: 1; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>XOR暗号デモ</h1>
+    <p class="intro">共有鍵を使って暗号化・復号を試せる、研究発表用のデモページ。</p>
+    <p class="warning"><strong>注意：</strong>学習・発表用の簡易デモだよ。暗号の keystream とタグは独自の簡易方式で、HMACなどの標準的な認証方式ではない。大事な情報や本当の会話の秘密を守る用途には使わないでね。</p>
+
+    <div class="mode-row" aria-label="処理モード">
+      <button id="encryptMode" type="button" aria-pressed="true">暗号化</button>
+      <button id="decryptMode" type="button" aria-pressed="false">復号</button>
+    </div>
+
+    <label for="key">共有鍵</label>
+    <input id="key" type="password" autocomplete="off" placeholder="相手と同じ鍵を入力" maxlength="200">
+
+    <label id="inputLabel" for="source">暗号化する文章</label>
+    <textarea id="source" autocomplete="off" placeholder="文章を入力"></textarea>
+
+    <div class="action-row">
+      <button id="run" class="primary" type="button">暗号化する</button>
+      <button id="copy" type="button">結果をコピー</button>
+    </div>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+    <label for="result">結果</label>
+    <textarea id="result" readonly placeholder="処理結果がここに表示される"></textarea>
+    <p class="footnote">データ形式：Base64(nonce + ciphertext + tag)。nonceは暗号化ごとに生成する。Base64は表示・共有しやすくするための形式で、暗号化ではないよ。</p>
+  </main>
+
+  <script>
+    "use strict";
+
+    const NONCE_LENGTH = 8;
+    const TAG_LENGTH = 8;
+    const MASK_64 = (1n << 64n) - 1n;
+    const FNV_OFFSET = 14695981039346656037n;
+    const FNV_PRIME = 1099511628211n;
+    const encoder = new TextEncoder();
+    let mode = "encrypt";
+
+    const keyInput = document.getElementById("key");
+    const sourceInput = document.getElementById("source");
+    const resultInput = document.getElementById("result");
+    const inputLabel = document.getElementById("inputLabel");
+    const runButton = document.getElementById("run");
+    const statusText = document.getElementById("status");
+
+    function setMode(nextMode) {
+      mode = nextMode;
+      const encrypting = mode === "encrypt";
+      document.getElementById("encryptMode").setAttribute("aria-pressed", String(encrypting));
+      document.getElementById("decryptMode").setAttribute("aria-pressed", String(!encrypting));
+      inputLabel.textContent = encrypting ? "暗号化する文章" : "復号する暗号文（Base64）";
+      sourceInput.placeholder = encrypting ? "文章を入力" : "暗号文を貼り付け";
+      runButton.textContent = encrypting ? "暗号化する" : "復号する";
+      resultInput.value = "";
+      setStatus("");
+    }
+
+    function setStatus(message, isError = false) {
+      statusText.textContent = message;
+      statusText.classList.toggle("error", isError);
+    }
+
+    function mixKey(bytes) {
+      let state = 2166136261;
+      for (const byte of bytes) {
+        state = Math.imul((state ^ byte) >>> 0, 16777619) >>> 0;
+      }
+      return state >>> 0;
+    }
+
+    function nextKeystreamByte(state) {
+      state.value = (Math.imul(state.value, 1664525) + 1013904223) >>> 0;
+      return state.value >>> 24;
+    }
+
+    function xorWithKeystream(input, keyBytes, nonce) {
+      const seedBytes = new Uint8Array(keyBytes.length + nonce.length);
+      seedBytes.set(keyBytes);
+      seedBytes.set(nonce, keyBytes.length);
+      const state = { value: mixKey(seedBytes) };
+      const output = new Uint8Array(input.length);
+      for (let i = 0; i < input.length; i++) {
+        output[i] = input[i] ^ nextKeystreamByte(state);
+      }
+      return output;
+    }
+
+    function computeTag(keyBytes, nonce, ciphertext) {
+      let hash = FNV_OFFSET;
+      for (const part of [keyBytes, nonce, ciphertext]) {
+        for (const byte of part) {
+          hash = ((hash ^ BigInt(byte)) * FNV_PRIME) & MASK_64;
+        }
+      }
+      const tag = new Uint8Array(TAG_LENGTH);
+      for (let i = 0; i < TAG_LENGTH; i++) {
+        tag[i] = Number((hash >> BigInt(i * 8)) & 255n);
+      }
+      return tag;
+    }
+
+    function equalBytes(left, right) {
+      if (left.length !== right.length) return false;
+      let difference = 0;
+      for (let i = 0; i < left.length; i++) difference |= left[i] ^ right[i];
+      return difference === 0;
+    }
+
+    function toBase64(bytes) {
+      let binary = "";
+      const chunkSize = 0x8000;
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+      }
+      return btoa(binary);
+    }
+
+    function fromBase64(text) {
+      const compact = text.replace(/[\t\n\r ]/g, "");
+      if (!compact || compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) {
+        throw new Error("Base64形式の暗号文を入力してね。");
+      }
+      let binary;
+      try {
+        binary = atob(compact);
+      } catch {
+        throw new Error("暗号文をBase64として読み取れなかった。");
+      }
+      return Uint8Array.from(binary, character => character.charCodeAt(0));
+    }
+
+    function encrypt() {
+      if (!keyInput.value) throw new Error("共有鍵を入力してね。");
+      const keyBytes = encoder.encode(keyInput.value);
+      const plaintext = encoder.encode(sourceInput.value);
+      const nonce = crypto.getRandomValues(new Uint8Array(NONCE_LENGTH));
+      const ciphertext = xorWithKeystream(plaintext, keyBytes, nonce);
+      const tag = computeTag(keyBytes, nonce, ciphertext);
+      const payload = new Uint8Array(nonce.length + ciphertext.length + tag.length);
+      payload.set(nonce);
+      payload.set(ciphertext, nonce.length);
+      payload.set(tag, nonce.length + ciphertext.length);
+      resultInput.value = toBase64(payload);
+      setStatus("暗号化できたよ。暗号文を相手に共有してね。");
+    }
+
+    function decrypt() {
+      if (!keyInput.value) throw new Error("共有鍵を入力してね。");
+      const payload = fromBase64(sourceInput.value);
+      if (payload.length < NONCE_LENGTH + TAG_LENGTH) {
+        throw new Error("暗号文が短すぎるか、形式が違うよ。");
+      }
+      const nonce = payload.slice(0, NONCE_LENGTH);
+      const ciphertext = payload.slice(NONCE_LENGTH, payload.length - TAG_LENGTH);
+      const suppliedTag = payload.slice(payload.length - TAG_LENGTH);
+      const keyBytes = encoder.encode(keyInput.value);
+      const expectedTag = computeTag(keyBytes, nonce, ciphertext);
+      if (!equalBytes(suppliedTag, expectedTag)) {
+        throw new Error("タグが一致しない。鍵が違うか、暗号文が変更されている可能性があるよ。");
+      }
+      const plaintext = xorWithKeystream(ciphertext, keyBytes, nonce);
+      try {
+        resultInput.value = new TextDecoder("utf-8", { fatal: true }).decode(plaintext);
+      } catch {
+        throw new Error("復号結果をUTF-8の文章として読めなかった。");
+      }
+      setStatus("タグを確認できたよ。復号結果を確認してね。");
+    }
+
+    document.getElementById("encryptMode").addEventListener("click", () => setMode("encrypt"));
+    document.getElementById("decryptMode").addEventListener("click", () => setMode("decrypt"));
+    runButton.addEventListener("click", () => {
+      resultInput.value = "";
+      setStatus("");
+      try {
+        if (mode === "encrypt") encrypt();
+        else decrypt();
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : "処理に失敗した。", true);
+      }
+    });
+    document.getElementById("copy").addEventListener("click", async () => {
+      if (!resultInput.value) {
+        setStatus("コピーする結果がまだないよ。", true);
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(resultInput.value);
+        setStatus("結果をコピーしたよ。");
+      } catch {
+        resultInput.focus();
+        resultInput.select();
+        setStatus("自動コピーできなかったので、選択した結果を手動でコピーしてね。", true);
+      }
+    });
+  </script>
+</body>
+</html>
